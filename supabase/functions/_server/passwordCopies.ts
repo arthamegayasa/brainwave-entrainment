@@ -10,7 +10,7 @@
 import type { SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { keepsPasswordCopy } from "../_shared/accountRules.ts";
 import type { AccountRole, ClinicianOrigin, PasswordAccount } from "../_shared/accountRules.ts";
-import { UUID_PATTERN } from "./endpoint.ts";
+import { accountRuntime, UUID_PATTERN } from "./endpoint.ts";
 
 const KEY_SECRET = "PASSWORD_COPY_KEY";
 const KEY_BYTES = 32;
@@ -18,7 +18,8 @@ const NONCE_BYTES = 12;
 
 /** The copy key from the function secret; throws when it is missing or malformed. */
 async function copyKey(): Promise<CryptoKey> {
-  const encoded = Deno.env.get(KEY_SECRET);
+  const runtime = accountRuntime();
+  const encoded = runtime ? runtime.copyKey() : Deno.env.get(KEY_SECRET);
   if (!encoded) throw new Error(`${KEY_SECRET} is not set`);
   const raw = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
   if (raw.length !== KEY_BYTES) throw new Error(`${KEY_SECRET} must be ${KEY_BYTES} bytes, base64`);
@@ -103,6 +104,8 @@ async function setAuthPassword(
     if (error) throw error;
     return;
   }
+  const runtime = accountRuntime();
+  if (runtime) return runtime.changeOwnPassword(ownSession, password);
   const response = await fetch(`${Deno.env.get("SUPABASE_URL")}/auth/v1/user`, {
     method: "PUT",
     headers: {
@@ -163,7 +166,7 @@ export async function setPassword(
       previous === null
         ? await copies().delete().eq("user_id", userId)
         : await copies().update({ ciphertext: previous.ciphertext }).eq("user_id", userId);
-    if (restoreError) console.error("setPassword: could not put back the copy of", userId, restoreError);
+    if (restoreError) console.error("setPassword: could not restore credential state");
     throw error;
   }
 }

@@ -36,3 +36,4 @@ supabase/functions/.env
 .gstack/
 
 .vercel
+.neon-build/

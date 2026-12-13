@@ -20,7 +20,7 @@ import { encryptPassword } from "../_server/passwordCopies.ts";
 
 const refuse = (error: CreateClinicianError, status: number) => json({ error }, status);
 
-serve(async (req) => {
+export default serve(async (req) => {
   const admin = serviceClient();
   const caller = await callerOf(req, admin);
   if (caller === null) return json({ error: "unauthorized" }, 401);
@@ -56,7 +56,7 @@ serve(async (req) => {
   });
   if (completeError) {
     const { error: deleteError } = await admin.auth.admin.deleteUser(created.user.id);
-    if (deleteError) console.error("create-clinician: could not delete", created.user.id, deleteError);
+    if (deleteError) console.error("create-clinician: could not roll back account creation");
     throw completeError;
   }
 

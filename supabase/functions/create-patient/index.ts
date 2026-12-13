@@ -39,7 +39,7 @@ function refusalOf(error: { code?: string; message?: string }): CreatePatientErr
   return null;
 }
 
-serve(async (req) => {
+export default serve(async (req) => {
   const admin = serviceClient();
   const caller = await callerOf(req, admin);
   if (caller === null) return json({ error: "unauthorized" }, 401);
@@ -94,7 +94,7 @@ serve(async (req) => {
   });
   if (linkError) {
     const { error: deleteError } = await admin.auth.admin.deleteUser(created.user.id);
-    if (deleteError) console.error("create-patient: could not delete", created.user.id, deleteError);
+    if (deleteError) console.error("create-patient: could not roll back account creation");
     const refusal = refusalOf(linkError);
     if (refusal === null) throw linkError;
     return json({ error: refusal }, 409);

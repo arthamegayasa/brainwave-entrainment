@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && npm run build:neon && vite build",
+    "build:neon": "node scripts/build-neon.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "test:e2e": "npm run build && playwright test"
@@ -15,15 +16,22 @@
     "@fontsource/albert-sans": "^5.2.8",
     "@fontsource/fraunces": "^5.2.9",
     "@supabase/supabase-js": "^2.110.0",
+    "bcryptjs": "3.0.3",
+    "jose": "6.3.1",
+    "nodemailer": "10.6.6",
+    "pg": "8.23.1",
     "react": "19.2.7",
     "react-dom": "19.2.7"
   },
   "devDependencies": {
     "@playwright/test": "1.63.0",
     "@types/node": "^26.1.0",
+    "@types/nodemailer": "8.0.2",
+    "@types/pg": "8.23.1",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "6.0.3",
+    "esbuild": "0.28.2",
     "node-web-audio-api": "2.0.0",
     "typescript": "~5.9.3",
     "vite": "8.1.3",

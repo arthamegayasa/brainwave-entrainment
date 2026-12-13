@@ -21,7 +21,7 @@ import {
 } from "../_server/endpoint.ts";
 import { releasesStartingWith } from "../_server/usernames.ts";
 
-serve(async (req) => {
+export default serve(async (req) => {
   const admin = serviceClient();
   const caller = await callerOf(req, admin);
   if (caller === null) return json({ error: "unauthorized" }, 401);

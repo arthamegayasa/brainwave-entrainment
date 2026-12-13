@@ -14,7 +14,7 @@ import { linkedClinicianOf } from "../_server/links.ts";
 
 const refuse = (error: SetPremiumGrantError, status: number) => json({ error }, status);
 
-serve(async (req) => {
+export default serve(async (req) => {
   const admin = serviceClient();
   const caller = await callerOf(req, admin);
   if (caller === null) return json({ error: "unauthorized" }, 401);
