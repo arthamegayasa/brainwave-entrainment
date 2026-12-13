@@ -6,7 +6,7 @@ import { createNeonFetch } from "./neonFetch";
  * fully standalone without them (payments are additive); UI branches on
  * `isPaymentsConfigured` so nothing breaks when the backend isn't wired.
  */
-const neon = import.meta.env.VITE_NEON_ENABLED === "true";
+export const neon = import.meta.env.VITE_NEON_ENABLED === "true";
 const url = neon ? window.location.origin + "/api" : import.meta.env.VITE_SUPABASE_URL;
 const anonKey = neon ? "swara-public" : import.meta.env.VITE_SUPABASE_ANON_KEY;
 

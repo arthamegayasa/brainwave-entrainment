@@ -2,7 +2,8 @@ import { useState } from "react";
 import { ALL_UNLOCKED, getTier, setTier, PRICING } from "../state/tier";
 import type { BillingPeriod } from "../state/tier";
 import { useEntitlement } from "../lib/useEntitlement";
-import { supabase } from "../lib/supabase";
+import { neon, supabase } from "../lib/supabase";
+import { planAction } from "../lib/planAction";
 import { createCheckout } from "../lib/payments";
 import { loadSnap, openSnap } from "../lib/snap";
 import { currentStreakDays, totalSessions } from "../state/progress";
@@ -284,7 +285,8 @@ function PlanCheckout({
   // premium card keys off isPremium: an active subscription (the clinician
   // tier counts) or the Premium grant from the Patient's Clinician.
   const active = plan === "clinician" ? ent.isClinician : ent.isPremium;
-  if (active) {
+  const action = planAction({ active, signedIn: ent.signedIn, neon });
+  if (action === "active") {
     return (
       <>
         <button className="start-btn compact" disabled>
@@ -293,7 +295,7 @@ function PlanCheckout({
         <p className="plan-note">
           Signed in as {ent.accountName}
           {ent.entitlement?.currentPeriodEnd
-            ? ` · renews ${new Date(ent.entitlement.currentPeriodEnd).toLocaleDateString()}`
+            ? ` · ${neon ? "valid through" : "renews"} ${new Date(ent.entitlement.currentPeriodEnd).toLocaleDateString()}`
             : ""}
           .
         </p>
@@ -301,8 +303,12 @@ function PlanCheckout({
     );
   }
 
+  if (action === "unavailable") {
+    return <p className="plan-note">New subscriptions are currently unavailable.</p>;
+  }
+
   // Signed out → the Account sheet owns the sign-in form (shared).
-  if (!ent.signedIn) {
+  if (action === "sign-in") {
     return (
       <>
         <button className="start-btn compact" onClick={onSignIn}>

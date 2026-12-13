@@ -1,5 +1,19 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { route } from "../../server/neon/route";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { planAction } from "../../src/lib/planAction";
+
+const database = process.env.SWARA_AUTH_TEST_URL;
+let route: typeof import("../../server/neon/route").route;
+
+beforeAll(async () => {
+  if (database) {
+    const db = new URL(database);
+    if (db.pathname !== "/swara_neon_test" || !["localhost", "127.0.0.1", "postgres"].includes(db.hostname)) {
+      throw new Error("Only the isolated CI service may run account tests");
+    }
+    vi.stubEnv("NEON_DATABASE_URL", database);
+  }
+  ({ route } = await import("../../server/neon/route"));
+});
 
 const post = (name: string, body = {}) => route(new Request(
   "https://app.example.org/api/functions/v1/" + name,
@@ -7,6 +21,42 @@ const post = (name: string, body = {}) => route(new Request(
 ));
 
 afterEach(() => vi.unstubAllEnvs());
+
+it("keeps current Premium grants and hides both Subscribe actions during the migration", () => {
+  expect(planAction({ active: true, signedIn: true, neon: true })).toBe("active");
+  expect(planAction({ active: false, signedIn: true, neon: true })).toBe("unavailable");
+  expect(planAction({ active: false, signedIn: false, neon: true })).toBe("unavailable");
+  expect(planAction({ active: false, signedIn: false, neon: false })).toBe("sign-in");
+  expect(planAction({ active: false, signedIn: true, neon: false })).toBe("subscribe");
+});
+
+describe.skipIf(!database)("Account role in isolated PostgreSQL", () => {
+  it("can resolve account identifiers but cannot read private content or modify billing", async () => {
+    const { pool } = await import("../../server/neon/database");
+    const { rows } = await pool.query("select current_user as role");
+    expect(rows[0].role).toBe("swara_runtime");
+    vi.stubEnv("VITE_NEON_ENABLED", "true");
+    const resolved = await post("resolve-login", { identifier: "fictional@example.org" });
+    expect(resolved.status).toBe(200);
+    expect(await resolved.json()).toEqual({ method: "magic_link" });
+    const personal = await post("personal-url", { username: "fictional-unclaimed" });
+    expect(personal.status).toBe(404);
+    for (const sql of [
+      "select notes from public.custom_audio_notes limit 0",
+      "select value from public.app_config limit 0",
+      "select * from public.custom_audios limit 0",
+      "select * from public.plays limit 0",
+      "select * from public.downloads limit 0",
+      "update public.entitlements set status='inactive' where false",
+      "delete from public.password_access_log where false",
+      "update public.username_history set released_at=now() where false",
+      "delete from public.profiles where false",
+      "update auth.users set banned_until=null where false",
+    ]) {
+      await expect(pool.query(sql), sql).rejects.toMatchObject({ code: "42501" });
+    }
+  });
+});
 
 describe("SwaraSanti Vercel account API", () => {
   it("leaves the new backend unavailable until explicitly enabled", async () => {
