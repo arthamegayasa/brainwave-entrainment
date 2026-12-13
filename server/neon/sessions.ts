@@ -19,11 +19,12 @@ const audience = () => process.env.SWARA_JWT_AUDIENCE || "authenticated";
 function keys() {
   const pem = process.env.SWARA_JWT_PRIVATE_KEY;
   if (!pem) throw new Error("Missing SwaraSanti signing key");
-  const privateKey = createPrivateKey(pem.replaceAll("\\n", "\n"));
+  const normalized = pem.replaceAll("\\n", "\n");
+  const privateKey = createPrivateKey(normalized);
   if (privateKey.asymmetricKeyType !== "rsa" || (privateKey.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) {
     throw new Error("A dedicated RSA key of at least 2048 bits is required");
   }
-  const publicKey = createPublicKey(privateKey);
+  const publicKey = createPublicKey(normalized);
   const kid = digest(publicKey.export({ type: "spki", format: "pem" }).toString());
   return { privateKey, publicKey, kid };
 }

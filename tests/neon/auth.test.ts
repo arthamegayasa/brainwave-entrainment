@@ -22,10 +22,21 @@ function request(path: string, data?: object, token?: string) {
   }));
 }
 
+function lastLink() {
+  const mail = sendMail.mock.calls.at(-1)![0] as { to: string; text: string };
+  const link = new URL(mail.text.match(/https:\/\/\S+/)![0]);
+  const redeem = () => auth.handleAuth(new Request(issuer + "/verify", {
+    method: "POST", body: new URLSearchParams(link.hash.slice(1)),
+  }));
+  return { mail, link, redeem };
+}
+
 beforeAll(async () => {
   vi.stubEnv("SWARA_JWT_PRIVATE_KEY", key());
   vi.stubEnv("SWARA_JWT_ISSUER", issuer);
   vi.stubEnv("SWARA_JWT_AUDIENCE", "swara-tests");
+  vi.stubEnv("SWARA_SMTP_URL", "smtps://username:fake@localhost:465");
+  vi.stubEnv("SWARA_MAIL_FROM", "noreply@example.org");
   vi.stubEnv("NEON_DATABASE_URL", process.env.SWARA_AUTH_TEST_URL ?? "postgres://127.0.0.1:1/unused");
   auth = await import("../../server/neon/auth.ts");
 });
@@ -103,20 +114,15 @@ describe.skipIf(!testDb)("isolated PostgreSQL authentication", () => {
   }, 15000);
 
   it("delivers a single-use link to the submitted mailbox, ignoring arbitrary redirect targets", async () => {
-    vi.stubEnv("SWARA_SMTP_URL", "smtps://username:fake@localhost:465");
-    vi.stubEnv("SWARA_MAIL_FROM", "noreply@example.org");
+    sendMail.mockClear();
     const email = address();
     const response = await request("/otp?redirect_to=https://elsewhere.invalid", { email });
     expect(response.status).toBe(200);
     expect(sendMail).toHaveBeenCalledTimes(1);
-    const mail = sendMail.mock.calls[0][0] as { to: string; text: string };
+    const { mail, link, redeem } = lastLink();
     expect(mail.to).toBe(email);
-    const link = new URL(mail.text.match(/https:\/\/\S+/)![0]);
     expect(link.origin + link.pathname).toBe(issuer + "/verify");
     expect(link.search).toBe("");
-    const redeem = () => auth.handleAuth(new Request(issuer + "/verify", {
-      method: "POST", body: new URLSearchParams(link.hash.slice(1)),
-    }));
     const verified = await redeem();
     expect(verified.status).toBe(303);
     const landing = new URL(verified.headers.get("location")!);
@@ -127,6 +133,59 @@ describe.skipIf(!testDb)("isolated PostgreSQL authentication", () => {
     expect((await redeem()).status).toBe(400);
     await auth.createAuthAdmin().deleteUser(user.data.user!.id);
     expect((await request("/user", undefined, token)).status).toBe(403);
+  });
+
+  it("restores magic links to the same account after removing the Clinician role", async () => {
+    sendMail.mockClear();
+    const { pool } = await import("../../server/neon/database.ts");
+    const email = address();
+    const admin = auth.createAuthAdmin();
+    const { data } = await admin.createUser({ email, password, email_confirm: true });
+    const id = data.user!.id;
+    const promote = () => pool.query("SELECT public.complete_new_clinician($1, 'Example', 'fixture')", [id]);
+    await promote();
+    await request("/otp", { email });
+    expect(sendMail).not.toHaveBeenCalled();
+    await pool.query("SELECT public.remove_clinician_role($1, null, null)", [id]);
+    await request("/otp", { email });
+    expect(sendMail).toHaveBeenCalledTimes(1);
+    const verified = await lastLink().redeem();
+    expect(verified.status).toBe(303);
+    const landing = new URL(verified.headers.get("location")!);
+    const token = new URLSearchParams(landing.hash.slice(1)).get("access_token")!;
+    expect((await auth.getUser(token)).data.user?.id).toBe(id);
+    await request("/otp", { email });
+    expect(sendMail).toHaveBeenCalledTimes(2);
+    await promote();
+    expect((await lastLink().redeem()).status).toBe(400);
+    await admin.deleteUser(id);
+  });
+
+  it("does not create a shadow login for a managed contact or allow a banned mailbox", async () => {
+    sendMail.mockClear();
+    const { pool } = await import("../../server/neon/database.ts");
+    const email = address();
+    await request("/otp", { email });
+    expect(sendMail).toHaveBeenCalledTimes(1);
+    const admin = auth.createAuthAdmin();
+    const patient = await admin.createUser({ email: randomUUID() + "@login.serenade.invalid", password, email_confirm: true });
+    const id = patient.data.user!.id;
+    await pool.query("UPDATE public.profiles SET username = $2, contact_email = $3 WHERE user_id = $1",
+      [id, "test" + randomUUID().slice(0, 8), email]);
+    await request("/otp", { email });
+    expect(sendMail).toHaveBeenCalledTimes(1);
+    expect((await lastLink().redeem()).status).toBe(400);
+    expect((await pool.query("SELECT 1 FROM auth.users WHERE email = $1", [email])).rowCount).toBe(0);
+    await admin.deleteUser(id);
+
+    const other = address();
+    await request("/otp", { email: other });
+    expect(sendMail).toHaveBeenCalledTimes(2);
+    const banned = await pool.query("INSERT INTO auth.users(email, banned_until) VALUES ($1, now() + interval '1 day') RETURNING id", [other]);
+    await request("/otp", { email: other });
+    expect(sendMail).toHaveBeenCalledTimes(2);
+    expect((await lastLink().redeem()).status).toBe(400);
+    await admin.deleteUser(banned.rows[0].id);
   });
 
   it("throttles repeated password attempts and refuses multiple SMTP recipients", async () => {

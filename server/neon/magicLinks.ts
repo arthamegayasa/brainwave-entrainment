@@ -25,12 +25,13 @@ export async function sendLink(email: string) {
   const { from, transport } = mailSettings();
   const token = secret();
   const url = issuer() + "/verify#token=" + token;
+  // Match resolve-login. A former Clinician can retain a password hash
+  // after removal of their managed password copy restores email sign-in.
   const stored = await pool.query(
     `INSERT INTO auth.magic_links(token_hash, email, expires_at)
        SELECT $1, $2, now() + interval '15 minutes'
-       WHERE NOT EXISTS (
-         SELECT 1 FROM auth.users WHERE lower(email) = $2
-           AND (nullif(encrypted_password, '') IS NOT NULL OR banned_until > now())
+       WHERE public.password_login_email($2) IS NULL AND NOT EXISTS (
+         SELECT 1 FROM auth.users WHERE lower(email) = $2 AND banned_until > now()
        )`,
     [digest(token), email],
   );
@@ -85,15 +86,17 @@ export async function redeemLink(request: Request) {
       [digest(token)],
     );
     const email = link.rows[0]?.email;
-    if (!email) return null;
+    if (!email || email.endsWith(".invalid")) return null;
     // Create regular accounts only once they prove mailbox ownership. The
     // existing profile trigger assigns roles, never the incoming request.
     await db.query(
-      "INSERT INTO auth.users(email, email_confirmed_at) VALUES ($1, now()) ON CONFLICT DO NOTHING", [email],
+      `INSERT INTO auth.users(email, email_confirmed_at)
+       SELECT $1, now() WHERE public.password_login_email($1) IS NULL
+       ON CONFLICT DO NOTHING`, [email],
     );
     const { rows } = await db.query<Identity>(
       `UPDATE auth.users SET email_confirmed_at = coalesce(email_confirmed_at, now())
-        WHERE lower(email) = $1 AND nullif(encrypted_password, '') IS NULL
+        WHERE lower(email) = $1 AND public.password_login_email($1) IS NULL
           AND (banned_until IS NULL OR banned_until <= now()) RETURNING id, email, created_at`, [email],
     );
     return rows[0] ? startSession(db, rows[0]) : null;
