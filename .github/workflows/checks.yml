@@ -44,21 +44,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export PATH="/usr/lib/postgresql/17/bin:$PATH"
           node scripts/neon/schema.mjs | psql -Xq -v ON_ERROR_STOP=1
           psql -Xq -v ON_ERROR_STOP=1 -1 -f scripts/neon/isolation.sql
-          pg_dump -Fc > "$RUNNER_TEMP/synthetic.dump"
-          createdb recovered
-          pg_restore -e -d recovered "$RUNNER_TEMP/synthetic.dump"
-          for database in "$PGDATABASE" recovered; do
-            pg_dump -d "$database" --data-only --inserts | grep '^INSERT INTO' | sort > "$RUNNER_TEMP/$database.rows"
-          done
-          test -s "$RUNNER_TEMP/recovered.rows"
-          cmp "$RUNNER_TEMP/$PGDATABASE.rows" "$RUNNER_TEMP/recovered.rows"
       - name: Test server authentication and authorization
         env:
           SWARA_AUTH_TEST_URL: postgresql://postgres:postgres@127.0.0.1:5432/swara_neon_test
+          PGOPTIONS: -c role=swara_runtime
         run: npm test -- tests/neon
+      - name: Recover and compare all synthetic rows
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Run the dump and restore clients shipped with the CI server.
+          pg_tool() {
+            docker exec -i -e PGUSER -e PGDATABASE -e PGPASSWORD "${{ job.services.postgres.id }}" "$@"
+          }
+          pg_tool pg_dump -Fc > "$RUNNER_TEMP/synthetic.dump"
+          pg_tool createdb recovered
+          pg_tool pg_restore -e -d recovered < "$RUNNER_TEMP/synthetic.dump"
+          for database in "$PGDATABASE" recovered; do
+            pg_tool pg_dump -d "$database" --data-only --inserts | grep '^INSERT INTO' | sort > "$RUNNER_TEMP/$database.rows"
+          done
+          test -s "$RUNNER_TEMP/recovered.rows"
+          cmp "$RUNNER_TEMP/$PGDATABASE.rows" "$RUNNER_TEMP/recovered.rows"
 
   check:
     runs-on: ubuntu-24.04

@@ -4,12 +4,16 @@ begin
   if exists (select from pg_tables where schemaname in ('public','auth','private')) then
     raise exception 'expected an empty database';
   end if;
-  if to_regrole('authenticated') is null then create role authenticated nologin; end if;
+  -- Neon owns this role when the Data API has already been provisioned.
+  if to_regrole('authenticated') is null then
+    create role authenticated nologin;
+    grant authenticated to current_user with inherit false;
+  end if;
   create role anon nologin;
   create role service_role nologin;
   create role swara_runtime login inherit;
 end $$;
-grant authenticated, swara_runtime to current_user with inherit false;
+grant swara_runtime to current_user with inherit false;
 revoke create on schema public from public;
 create schema if not exists auth;
 revoke all on schema auth from public;

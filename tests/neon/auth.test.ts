@@ -181,7 +181,12 @@ describe.skipIf(!testDb)("isolated PostgreSQL authentication", () => {
     const other = address();
     await request("/otp", { email: other });
     expect(sendMail).toHaveBeenCalledTimes(2);
-    const banned = await pool.query("INSERT INTO auth.users(email, banned_until) VALUES ($1, now() + interval '1 day') RETURNING id", [other]);
+    // Only the isolated fixture owner can ban a user. The application role cannot.
+    const { Client } = await import("pg");
+    const fixture = new Client({ connectionString: testDb, options: "-c role=postgres" });
+    await fixture.connect();
+    const banned = await fixture.query("INSERT INTO auth.users(email, banned_until) VALUES ($1, now() + interval '1 day') RETURNING id", [other])
+      .finally(() => fixture.end());
     await request("/otp", { email: other });
     expect(sendMail).toHaveBeenCalledTimes(2);
     expect((await lastLink().redeem()).status).toBe(400);

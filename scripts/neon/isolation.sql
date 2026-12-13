@@ -3,6 +3,11 @@ insert into auth.users(id,email) values
  ('00000000-0000-4000-8000-000000000001','one@example.invalid'),
  ('00000000-0000-4000-8000-000000000002','two@example.invalid');
 update public.profiles set role='clinician' where email='two@example.invalid';
+insert into public.entitlements(user_id,tier,status) values
+ ('00000000-0000-4000-8000-000000000001','premium','active');
+insert into public.plays(id,user_id,audio_kind,audio_id,audio_name,started_at,ended_at,listened_sec,outcome,time_zone)
+values ('00000000-0000-4000-8000-000000000004','00000000-0000-4000-8000-000000000001',
+        'preset','test','Synthetic audio',now()-interval '1 minute',now(),60,'open','Asia/Singapore');
 set local role authenticated;
 select set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000001"}',true);
 do $$
@@ -18,6 +23,16 @@ begin
     raise exception 'login data readable from Data API';
   end if;
   if public.is_admin() or public.is_clinician() then raise exception 'role escalation'; end if;
+  if (select listened_sec_7d from public.listening_week(array[auth.uid()])) is distinct from 60
+     or (select tier from public.entitlements where user_id=auth.uid()) is distinct from 'premium' then
+    raise exception 'incorrect listening report or entitlement';
+  end if;
+end $$;
+select set_config('request.jwt.claims','{"sub":"00000000-0000-4000-8000-000000000002"}',true);
+do $$
+begin
+  if exists (select from public.plays) or exists (select from public.entitlements)
+     or not public.is_clinician() then raise exception 'unlinked account isolation failed'; end if;
 end $$;
 reset role;
 set local role swara_runtime;
