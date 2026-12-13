@@ -150,9 +150,9 @@ export async function moveToUsernameLogin(
   if (!error) return;
   try {
     await putBack(admin, account, undoLink);
-  } catch (putBackError) {
+  } catch {
     // The Username resolves to nothing meanwhile (password_login_email, 0016).
-    console.error("moveToUsernameLogin: could not put back", account.id, putBackError);
+    console.error("moveToUsernameLogin: could not restore account state");
   }
   throw error;
 }

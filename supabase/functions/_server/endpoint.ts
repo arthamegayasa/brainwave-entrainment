@@ -1,9 +1,23 @@
-// Request plumbing for the account server functions. Deno-only (jsr import,
-// Deno.serve, Deno.env), so it lives outside _shared: the app shares only
-// _shared/accountRules.ts with the functions.
+// The same account policy handlers run as individual Deno functions or in
+// Vercel's Node process. Only the server entrypoint installs a runtime.
 
 import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import type { AccountRole } from "../_shared/accountRules.ts";
+
+interface AccountRuntime {
+  client: SupabaseClient;
+  copyKey(): string | undefined;
+  changeOwnPassword(token: string, password: string): Promise<void>;
+}
+
+let runtime: AccountRuntime | undefined;
+export function installAccountRuntime(server: AccountRuntime) {
+  runtime = server;
+}
+
+export function accountRuntime() {
+  return runtime;
+}
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -23,17 +37,19 @@ export function json(body: unknown, status = 200): Response {
  * preflight, refuses other methods, and turns an unexpected error into a 500
  * that reveals nothing.
  */
-export function serve(handler: (req: Request) => Promise<Response>): void {
-  Deno.serve(async (req: Request) => {
+export function serve(handler: (req: Request) => Promise<Response>) {
+  const endpoint = async (req: Request) => {
     if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
     if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
     try {
       return await handler(req);
-    } catch (error) {
-      console.error(error);
+    } catch {
+      // Database errors can include personal identifiers and bound values.
       return json({ error: "server_error" }, 500);
     }
-  });
+  };
+  if (typeof Deno !== "undefined") Deno.serve(endpoint);
+  return endpoint;
 }
 
 /** The request's JSON body as an object; empty when it is missing or not JSON. */
@@ -53,6 +69,7 @@ export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 
 /** The service-role client: bypasses row-level security, server only. */
 export function serviceClient(): SupabaseClient {
+  if (runtime) return runtime.client;
   return createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
     auth: { persistSession: false },
   });

@@ -24,7 +24,7 @@ import { usernameStateOf } from "../_server/usernames.ts";
 
 const notFound = () => json({ error: "not_found" satisfies PersonalUrlError }, 404);
 
-serve(async (req) => {
+export default serve(async (req) => {
   const requested = normalizeUsername(stringField(await readBody(req), "username"));
   if (!isValidUsername(requested)) return notFound();
 

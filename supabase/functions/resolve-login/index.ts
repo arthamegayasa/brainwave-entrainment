@@ -19,7 +19,7 @@ import { parseLoginIdentifier } from "../_shared/accountRules.ts";
 import type { ResolveLoginError } from "../_shared/accountRules.ts";
 import { json, readBody, serve, serviceClient, stringField } from "../_server/endpoint.ts";
 
-serve(async (req) => {
+export default serve(async (req) => {
   const identifier = parseLoginIdentifier(stringField(await readBody(req), "identifier"));
   if (identifier === null) {
     return json({ error: "invalid_identifier" satisfies ResolveLoginError }, 400);

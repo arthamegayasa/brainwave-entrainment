@@ -10,6 +10,64 @@ permissions:
   contents: read
 
 jobs:
+  neon:
+    name: Neon schema, isolation and recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: swara_neon_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 3s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: swara_neon_test
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Create schema, verify roles and recover synthetic rows in another database
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/neon/schema.mjs | psql -Xq -v ON_ERROR_STOP=1
+          psql -Xq -v ON_ERROR_STOP=1 -1 -f scripts/neon/isolation.sql
+      - name: Test server authentication and authorization
+        env:
+          SWARA_AUTH_TEST_URL: postgresql://postgres:postgres@127.0.0.1:5432/swara_neon_test
+          PGOPTIONS: -c role=swara_runtime
+        run: npm test -- tests/neon
+      - name: Recover and compare all synthetic rows
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Run the dump and restore clients shipped with the CI server.
+          pg_tool() {
+            docker exec -i -e PGUSER -e PGDATABASE -e PGPASSWORD "${{ job.services.postgres.id }}" "$@"
+          }
+          pg_tool pg_dump -Fc > "$RUNNER_TEMP/synthetic.dump"
+          pg_tool createdb recovered
+          pg_tool pg_restore -e -d recovered < "$RUNNER_TEMP/synthetic.dump"
+          for database in "$PGDATABASE" recovered; do
+            pg_tool pg_dump -d "$database" --data-only --inserts | grep '^INSERT INTO' | sort > "$RUNNER_TEMP/$database.rows"
+          done
+          test -s "$RUNNER_TEMP/recovered.rows"
+          cmp "$RUNNER_TEMP/$PGDATABASE.rows" "$RUNNER_TEMP/recovered.rows"
+
   check:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

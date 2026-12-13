@@ -1,20 +1,25 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { createNeonFetch } from "./neonFetch";
 
 /**
  * Supabase client — created only when payment env vars are present. The app runs
  * fully standalone without them (payments are additive); UI branches on
  * `isPaymentsConfigured` so nothing breaks when the backend isn't wired.
  */
-const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
+export const neon = import.meta.env.VITE_NEON_ENABLED === "true";
+const url = neon ? window.location.origin + "/api" : import.meta.env.VITE_SUPABASE_URL;
+const anonKey = neon ? "swara-public" : import.meta.env.VITE_SUPABASE_ANON_KEY;
 
 export const isPaymentsConfigured = Boolean(url && anonKey);
 
 export const supabase: SupabaseClient | null = isPaymentsConfigured
-  ? createClient(url!, anonKey!)
+  ? createClient(url, anonKey, neon ? {
+      auth: { storageKey: "swara-neon-session" },
+      global: { fetch: createNeonFetch(url, import.meta.env.VITE_NEON_DATA_API_URL) },
+    } : {})
   : null;
 
-export const MIDTRANS_CLIENT_KEY = import.meta.env.VITE_MIDTRANS_CLIENT_KEY as
+export const MIDTRANS_CLIENT_KEY = neon ? undefined : import.meta.env.VITE_MIDTRANS_CLIENT_KEY as
   | string
   | undefined;
 
