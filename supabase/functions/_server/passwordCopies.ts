@@ -83,7 +83,15 @@ export async function passwordFromCopy(admin: SupabaseClient, userId: string): P
     .eq("user_id", userId)
     .maybeSingle();
   if (error) throw error;
-  return data === null ? null : await decryptPassword(data.ciphertext);
+  if (data === null) return null;
+  try {
+    return await decryptPassword(data.ciphertext);
+  } catch (error) {
+    // Neon retains the row for login routing even when the old copy key is
+    // unavailable. Only a successful password change replaces that copy.
+    if (accountRuntime() && error instanceof DOMException && error.name === "OperationError") return null;
+    throw error;
+  }
 }
 
 /**
