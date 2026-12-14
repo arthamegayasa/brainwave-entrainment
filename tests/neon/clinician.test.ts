@@ -30,8 +30,8 @@ describe.skipIf(!database)("Account functions with disposable CI PostgreSQL", ()
       return route(new Request(base + path, { method: "POST", headers, body: JSON.stringify(body) }));
     };
 
-    async function login(email: string): Promise<{ access_token: string; user: { id: string } }> {
-      const res = await post("/auth/v1/token?grant_type=password", { email, password });
+    async function login(email: string, secret = password): Promise<{ access_token: string; user: { id: string } }> {
+      const res = await post("/auth/v1/token?grant_type=password", { email, password: secret });
       expect(res.status).toBe(200);
       return res.json();
     }
@@ -56,9 +56,12 @@ describe.skipIf(!database)("Account functions with disposable CI PostgreSQL", ()
     expect(created.status).toBe(200);
     const { patientId } = await created.json();
     expect(patientId).toBeTruthy();
+    // A migration rotates the copy key without changing the account's login hash.
+    vi.stubEnv("PASSWORD_COPY_KEY", randomBytes(32).toString("base64"));
     const resolved = await post("/functions/v1/resolve-login", { identifier: username });
     const { loginEmail } = await resolved.json();
-    expect((await login(loginEmail)).user.id).toBe(patientId);
+    const patient = await login(loginEmail);
+    expect(patient.user.id).toBe(patientId);
 
     const body = { patientId, premium: false };
     const denied = await post("/functions/v1/set-premium-grant", body, other);
@@ -68,5 +71,17 @@ describe.skipIf(!database)("Account functions with disposable CI PostgreSQL", ()
     expect(await changed.json()).toEqual({ premium: false });
     const privateData = await post("/functions/v1/reveal-password", { accountId: patientId }, other);
     expect(privateData.status).toBe(403);
+    const unavailable = await post("/functions/v1/reveal-password", { accountId: patientId }, owner);
+    expect(unavailable.status).toBe(404);
+    expect(await unavailable.json()).toEqual({ error: "no_password_copy" });
+
+    const replacement = "replacement-" + randomUUID();
+    const updated = await post("/functions/v1/change-password", { password: replacement }, patient.access_token);
+    expect(updated.status).toBe(200);
+    expect((await login(loginEmail, replacement)).user.id).toBe(patientId);
+    const current = await post("/functions/v1/reveal-password", { accountId: patientId }, owner);
+    expect(current.status).toBe(200);
+    expect((await current.json()).password === replacement).toBe(true);
+    expect((await post("/functions/v1/reveal-password", { accountId: patientId }, other)).status).toBe(403);
   }, 30_000);
 });
