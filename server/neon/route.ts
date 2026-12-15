@@ -64,7 +64,7 @@ export async function route(request: Request): Promise<Response> {
     const response = await dispatch(request);
     const headers = new Headers(response.headers);
     headers.set("Cache-Control", "no-store");
-    headers.set("Referrer-Policy", "no-referrer");
+    if (!headers.has("Referrer-Policy")) headers.set("Referrer-Policy", "no-referrer");
     headers.delete("Access-Control-Allow-Origin");
     return new Response(response.body, { status: response.status, headers });
   } catch {

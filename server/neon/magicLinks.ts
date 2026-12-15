@@ -68,7 +68,9 @@ export function confirmationPage() {
     }
     </script></html>`, { headers: {
       "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
-      "referrer-policy": "no-referrer",
+      // A no-referrer form POST sends Origin: null and fails the issuer check.
+      // The token stays in the fragment and is removed before submission.
+      "referrer-policy": "same-origin",
       "content-security-policy": `default-src 'none'; script-src 'nonce-${nonce}'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'`,
     } });
 }

@@ -25,10 +25,47 @@ function request(path: string, data?: object, token?: string) {
 function lastLink() {
   const mail = sendMail.mock.calls.at(-1)![0] as { to: string; text: string };
   const link = new URL(mail.text.match(/https:\/\/\S+/)![0]);
-  const redeem = () => auth.handleAuth(new Request(issuer + "/verify", {
-    method: "POST", body: new URLSearchParams(link.hash.slice(1)),
+  const redeem = (origin = link.origin) => auth.handleAuth(new Request(issuer + "/verify", {
+    method: "POST", headers: { origin }, body: new URLSearchParams(link.hash.slice(1)),
   }));
   return { mail, link, redeem };
+}
+
+// Exercise the browser's form submission with the actual response headers.
+// Only the isolated Actions job runs this test. No requests leave the browser.
+async function confirmInBrowser(link: URL) {
+  const { chromium } = await import("playwright");
+  const { route } = await import("../../server/neon/route.ts");
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const page = await browser.newPage();
+    const verify = issuer + "/verify";
+    const form = await route(new Request(verify));
+    const body = await form.text();
+    await page.route("**/*", (intercept) => {
+      const req = intercept.request();
+      if (req.url() === verify && req.method() === "GET") {
+        return intercept.fulfill({ headers: Object.fromEntries(form.headers), body });
+      }
+      return intercept.fulfill({ status: 204 });
+    });
+    await page.goto(link.href);
+    const [submission] = await Promise.all([
+      page.waitForRequest(req => req.url() === verify && req.method() === "POST"),
+      page.getByRole("button", { name: "Continue" }).click(),
+    ]);
+    const headers = await submission.allHeaders();
+    const posted = submission.postData() ?? "";
+    expect(new URLSearchParams(posted).get("token") === new URLSearchParams(link.hash.slice(1)).get("token")).toBe(true);
+    const response = await route(new Request(verify, { method: "POST", headers, body: posted }));
+    const error = response.status === 400 ? (await response.clone().json()).error_code : null;
+    expect({ status: response.status, error, origin: headers.origin }).toEqual({
+      status: 303, error: null, origin: link.origin,
+    });
+    return response;
+  } finally {
+    await browser.close();
+  }
 }
 
 beforeAll(async () => {
@@ -113,7 +150,8 @@ describe.skipIf(!testDb)("isolated PostgreSQL authentication", () => {
     await admin.deleteUser(id);
   }, 15000);
 
-  it("delivers a single-use link to the submitted mailbox, ignoring arbitrary redirect targets", async () => {
+  it("confirms a single-use email link from the browser and ignores arbitrary redirect targets", async () => {
+    vi.stubEnv("VITE_NEON_ENABLED", "true");
     sendMail.mockClear();
     const email = address();
     const response = await request("/otp?redirect_to=https://elsewhere.invalid", { email });
@@ -123,8 +161,11 @@ describe.skipIf(!testDb)("isolated PostgreSQL authentication", () => {
     expect(mail.to).toBe(email);
     expect(link.origin + link.pathname).toBe(issuer + "/verify");
     expect(link.search).toBe("");
-    const verified = await redeem();
-    expect(verified.status).toBe(303);
+    for (const origin of ["null", "https://elsewhere.invalid"]) {
+      expect((await redeem(origin)).status).toBe(400);
+    }
+    const verified = await confirmInBrowser(link);
+    expect(verified.headers.get("referrer-policy")).toBe("no-referrer");
     const landing = new URL(verified.headers.get("location")!);
     expect(landing.origin).toBe(new URL(issuer).origin);
     const token = new URLSearchParams(landing.hash.slice(1)).get("access_token")!;
@@ -133,6 +174,21 @@ describe.skipIf(!testDb)("isolated PostgreSQL authentication", () => {
     expect((await redeem()).status).toBe(400);
     await auth.createAuthAdmin().deleteUser(user.data.user!.id);
     expect((await request("/user", undefined, token)).status).toBe(403);
+  }, 20_000);
+
+  it("rejects a genuinely expired link even from the correct origin", async () => {
+    const { pool } = await import("../../server/neon/database.ts");
+    const { digest, secret } = await import("../../server/neon/sessions.ts");
+    const token = secret();
+    await pool.query(
+      "INSERT INTO auth.magic_links(token_hash, email, expires_at) VALUES ($1, $2, now() - interval '1 second')",
+      [digest(token), address()],
+    );
+    const result = await auth.handleAuth(new Request(issuer + "/verify", {
+      method: "POST", headers: { origin: new URL(issuer).origin }, body: new URLSearchParams({ token }),
+    }));
+    expect(result.status).toBe(400);
+    expect(await result.json()).toMatchObject({ error_code: "otp_expired" });
   });
 
   it("restores magic links to the same account after removing the Clinician role", async () => {
