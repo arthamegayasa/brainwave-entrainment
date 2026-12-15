@@ -25,8 +25,8 @@ function request(path: string, data?: object, token?: string) {
 function lastLink() {
   const mail = sendMail.mock.calls.at(-1)![0] as { to: string; text: string };
   const link = new URL(mail.text.match(/https:\/\/\S+/)![0]);
-  const redeem = () => auth.handleAuth(new Request(issuer + "/verify", {
-    method: "POST", body: new URLSearchParams(link.hash.slice(1)),
+  const redeem = (origin = link.origin) => auth.handleAuth(new Request(issuer + "/verify", {
+    method: "POST", headers: { origin }, body: new URLSearchParams(link.hash.slice(1)),
   }));
   return { mail, link, redeem };
 }
@@ -162,10 +162,7 @@ describe.skipIf(!testDb)("isolated PostgreSQL authentication", () => {
     expect(link.origin + link.pathname).toBe(issuer + "/verify");
     expect(link.search).toBe("");
     for (const origin of ["null", "https://elsewhere.invalid"]) {
-      const denied = await auth.handleAuth(new Request(issuer + "/verify", {
-        method: "POST", headers: { origin }, body: new URLSearchParams(link.hash.slice(1)),
-      }));
-      expect(denied.status).toBe(400);
+      expect((await redeem(origin)).status).toBe(400);
     }
     const verified = await confirmInBrowser(link);
     expect(verified.headers.get("referrer-policy")).toBe("no-referrer");
@@ -178,6 +175,21 @@ describe.skipIf(!testDb)("isolated PostgreSQL authentication", () => {
     await auth.createAuthAdmin().deleteUser(user.data.user!.id);
     expect((await request("/user", undefined, token)).status).toBe(403);
   }, 20_000);
+
+  it("rejects a genuinely expired link even from the correct origin", async () => {
+    const { pool } = await import("../../server/neon/database.ts");
+    const { digest, secret } = await import("../../server/neon/sessions.ts");
+    const token = secret();
+    await pool.query(
+      "INSERT INTO auth.magic_links(token_hash, email, expires_at) VALUES ($1, $2, now() - interval '1 second')",
+      [digest(token), address()],
+    );
+    const result = await auth.handleAuth(new Request(issuer + "/verify", {
+      method: "POST", headers: { origin: new URL(issuer).origin }, body: new URLSearchParams({ token }),
+    }));
+    expect(result.status).toBe(400);
+    expect(await result.json()).toMatchObject({ error_code: "otp_expired" });
+  });
 
   it("restores magic links to the same account after removing the Clinician role", async () => {
     sendMail.mockClear();
