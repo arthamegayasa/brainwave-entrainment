@@ -58,7 +58,7 @@ async function confirmInBrowser(link: URL) {
     const posted = submission.postData() ?? "";
     expect(new URLSearchParams(posted).get("token") === new URLSearchParams(link.hash.slice(1)).get("token")).toBe(true);
     const response = await route(new Request(verify, { method: "POST", headers, body: posted }));
-    const error = response.ok || response.status === 303 ? null : (await response.clone().json()).error_code;
+    const error = response.status === 400 ? (await response.clone().json()).error_code : null;
     expect({ status: response.status, error, origin: headers.origin }).toEqual({
       status: 303, error: null, origin: link.origin,
     });
@@ -150,7 +150,7 @@ describe.skipIf(!testDb)("isolated PostgreSQL authentication", () => {
     await admin.deleteUser(id);
   }, 15000);
 
-  it("delivers a single-use link to the submitted mailbox, ignoring arbitrary redirect targets", async () => {
+  it("confirms a single-use email link from the browser and ignores arbitrary redirect targets", async () => {
     vi.stubEnv("VITE_NEON_ENABLED", "true");
     sendMail.mockClear();
     const email = address();
@@ -161,7 +161,14 @@ describe.skipIf(!testDb)("isolated PostgreSQL authentication", () => {
     expect(mail.to).toBe(email);
     expect(link.origin + link.pathname).toBe(issuer + "/verify");
     expect(link.search).toBe("");
+    for (const origin of ["null", "https://elsewhere.invalid"]) {
+      const denied = await auth.handleAuth(new Request(issuer + "/verify", {
+        method: "POST", headers: { origin }, body: new URLSearchParams(link.hash.slice(1)),
+      }));
+      expect(denied.status).toBe(400);
+    }
     const verified = await confirmInBrowser(link);
+    expect(verified.headers.get("referrer-policy")).toBe("no-referrer");
     const landing = new URL(verified.headers.get("location")!);
     expect(landing.origin).toBe(new URL(issuer).origin);
     const token = new URLSearchParams(landing.hash.slice(1)).get("access_token")!;
