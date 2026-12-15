@@ -31,6 +31,43 @@ function lastLink() {
   return { mail, link, redeem };
 }
 
+// Exercise the browser's form submission with the actual response headers.
+// Only the isolated Actions job runs this test. No requests leave the browser.
+async function confirmInBrowser(link: URL) {
+  const { chromium } = await import("playwright");
+  const { route } = await import("../../server/neon/route.ts");
+  const browser = await chromium.launch({ channel: "chrome" });
+  try {
+    const page = await browser.newPage();
+    const verify = issuer + "/verify";
+    const form = await route(new Request(verify));
+    const body = await form.text();
+    await page.route("**/*", (intercept) => {
+      const req = intercept.request();
+      if (req.url() === verify && req.method() === "GET") {
+        return intercept.fulfill({ headers: Object.fromEntries(form.headers), body });
+      }
+      return intercept.fulfill({ status: 204 });
+    });
+    await page.goto(link.href);
+    const [submission] = await Promise.all([
+      page.waitForRequest(req => req.url() === verify && req.method() === "POST"),
+      page.getByRole("button", { name: "Continue" }).click(),
+    ]);
+    const headers = await submission.allHeaders();
+    const posted = submission.postData() ?? "";
+    expect(new URLSearchParams(posted).get("token") === new URLSearchParams(link.hash.slice(1)).get("token")).toBe(true);
+    const response = await route(new Request(verify, { method: "POST", headers, body: posted }));
+    const error = response.ok || response.status === 303 ? null : (await response.clone().json()).error_code;
+    expect({ status: response.status, error, origin: headers.origin }).toEqual({
+      status: 303, error: null, origin: link.origin,
+    });
+    return response;
+  } finally {
+    await browser.close();
+  }
+}
+
 beforeAll(async () => {
   vi.stubEnv("SWARA_JWT_PRIVATE_KEY", key());
   vi.stubEnv("SWARA_JWT_ISSUER", issuer);
@@ -114,6 +151,7 @@ describe.skipIf(!testDb)("isolated PostgreSQL authentication", () => {
   }, 15000);
 
   it("delivers a single-use link to the submitted mailbox, ignoring arbitrary redirect targets", async () => {
+    vi.stubEnv("VITE_NEON_ENABLED", "true");
     sendMail.mockClear();
     const email = address();
     const response = await request("/otp?redirect_to=https://elsewhere.invalid", { email });
@@ -123,8 +161,7 @@ describe.skipIf(!testDb)("isolated PostgreSQL authentication", () => {
     expect(mail.to).toBe(email);
     expect(link.origin + link.pathname).toBe(issuer + "/verify");
     expect(link.search).toBe("");
-    const verified = await redeem();
-    expect(verified.status).toBe(303);
+    const verified = await confirmInBrowser(link);
     const landing = new URL(verified.headers.get("location")!);
     expect(landing.origin).toBe(new URL(issuer).origin);
     const token = new URLSearchParams(landing.hash.slice(1)).get("access_token")!;
@@ -133,7 +170,7 @@ describe.skipIf(!testDb)("isolated PostgreSQL authentication", () => {
     expect((await redeem()).status).toBe(400);
     await auth.createAuthAdmin().deleteUser(user.data.user!.id);
     expect((await request("/user", undefined, token)).status).toBe(403);
-  });
+  }, 20_000);
 
   it("restores magic links to the same account after removing the Clinician role", async () => {
     sendMail.mockClear();
